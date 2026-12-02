@@ -142,11 +142,31 @@ def from_nasdaq_nordic():
             time.sleep(1)
     return out,rep
 
+# Wikimedia asks automated clients to identify themselves (a generic browser user agent from a cloud IP gets
+# throttled or blocked) and to use the API rather than scraping article pages.
+WIKI_UA={'User-Agent':'StockLeagueBot/1.0 (https://github.com/Kedenb/stock-data; personal research)','Accept':'application/json'}
+def wiki_html(url):
+    """Article HTML through the MediaWiki parse API, with status checks and back-off on throttling."""
+    title=requests.utils.unquote(url.rsplit('/wiki/',1)[1])
+    api='https://en.wikipedia.org/w/api.php'
+    last=''
+    for attempt in range(4):
+        r=requests.get(api,params={'action':'parse','page':title,'prop':'text','format':'json','formatversion':2,'redirects':1},
+                       headers=WIKI_UA,timeout=30)
+        if r.status_code==200:
+            js=r.json()
+            if 'parse' in js: return js['parse']['text']
+            last=f"api error: {js.get('error',{}).get('info','?')}"; break
+        last=f'HTTP {r.status_code}: {r.text[:150]}'
+        if r.status_code in (429,500,502,503,504): time.sleep(int(r.headers.get('Retry-After') or 0) or 15*(attempt+1)); continue
+        break
+    raise RuntimeError(last)
+
 def from_wiki():
     out=[]; report={}
     for idx,(url,suf) in WIKI.items():
         try:
-            html=requests.get(url,headers=UA,timeout=30).text
+            html=wiki_html(url)
             tables=pd.read_html(io.StringIO(html))
             best=[]
             for tb in tables:
@@ -174,15 +194,30 @@ def from_wiki():
             out+=best; report[idx]=len(best)
             if not best: DEBUG[idx]=[[str(c) for c in tb.columns][:8] for tb in tables[:6]]
         except Exception as e:
-            report[idx]=f'failed: {e.__class__.__name__}: {str(e)[:80]}'
-        time.sleep(1)
+            report[idx]=f'failed: {e.__class__.__name__}: {str(e)[:120]}'
+        time.sleep(2)
     return out,report
+
+def keep_previous(df,rep):
+    """If a member list failed or came back much smaller than last run, keep last run's members for that index,
+    so a website hiccup never silently removes stocks (and their price history) from the universe."""
+    if not os.path.exists('prev_universe.csv'): return df
+    prev=pd.read_csv('prev_universe.csv',dtype=str).fillna('')
+    prev=prev.assign(index=prev['index'].str.split(', ')).explode('index')
+    now=df['index'].value_counts()
+    kept={}
+    for idx,g in prev.groupby('index'):
+        if not idx or now.get(idx,0)>=0.8*len(g): continue
+        add=g[~g.ticker.isin(set(df[df['index']==idx].ticker))][['ticker','name','index']]
+        df=pd.concat([df,add],ignore_index=True); kept[idx]=f'{now.get(idx,0)} found, kept {len(add)} from previous run'
+    if kept: rep['kept_from_previous']=kept
+    return df
 
 def universe():
     rows=from_pts(); wiki,wrep=from_wiki(); rows+=wiki
     ish,irep=from_ishares(); rows+=ish; wrep.update(irep)
     nn,nrep=from_nasdaq_nordic(); rows+=nn; wrep.update(nrep)
-    df=pd.DataFrame(rows)
+    df=keep_previous(pd.DataFrame(rows),wrep)
     df['suffix']=df.ticker.str.extract(r'(\.[A-Z]{1,2})$')[0]
     df=df[df.suffix.isin(SUFFIX)]
     UKFUND=re.compile(r'investment (trust|company|companies)|\binvestments?\b|infrastructure|partnerships?$|\bfund\b|\bwitan\b|(?<!estate investment )\btrust( plc)?$|\bincome\b',re.I)
