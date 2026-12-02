@@ -1,7 +1,7 @@
 name: Update European prices
 on:
   schedule:
-    - cron: '30 22 * * 1-5'   # 22:30 UTC on weekdays, after European and before the 08:56 Amsterdam tracker run
+    - cron: '17 18 * * 1-5'   # 18:17 UTC on weekdays: after European closes (16:30 UTC in winter), with hours to spare before the 23:37 Amsterdam (22:37 UTC) tracker run. GitHub often starts scheduled jobs late.
   workflow_dispatch:
     inputs:
       full:
@@ -21,7 +21,9 @@ jobs:
       - run: pip install yfinance pandas pyarrow lxml html5lib requests pytickersymbols
       - name: Get previous data
         env: { GH_TOKEN: '${{ github.token }}' }
-        run: gh release download data -p eu_prices.parquet || echo "first run"
+        run: |
+          gh release download data -p eu_prices.parquet || echo "first run"
+          gh release download data -p eu_universe.csv -O prev_universe.csv || echo "no previous universe"
       - name: Collect prices
         run: python europe_data.py ${{ inputs.full && '--full' || '' }}
       - name: Publish release assets
