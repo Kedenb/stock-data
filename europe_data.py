@@ -238,7 +238,7 @@ def download(tickers,start):
             except Exception: time.sleep(20*(attempt+1)); d=None
         if d is None or d.empty: continue
         for t in chunk:
-            try: s=d[t]['Close'] if len(chunk)>1 else d['Close']
+            try: s=d[t]['Close'] if isinstance(d.columns,pd.MultiIndex) else d['Close']   # yfinance keeps (ticker, field) columns even for one ticker
             except KeyError: continue
             s=s.dropna()
             if len(s): frames.append(pd.DataFrame({'date':s.index.date,'ticker':t,'adj_close':s.values.astype(float)})); ok.add(t)
