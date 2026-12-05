@@ -4,7 +4,8 @@ Universe: every member of each European country's main and mid-cap indices (see 
 from pytickersymbols and the indices' Wikipedia member tables. Prices: daily, dividend- and split-adjusted
 closes from Yahoo Finance via yfinance, in each listing's own currency, plus daily EUR exchange rates.
 Outputs (published as release assets under tag "data"):
-  eu_prices.parquet   date, ticker, adj_close, currency
+  eu_prices.parquet   date, ticker, adj_close, currency  (currency 'FX' = EUR exchange rates,
+                      'BENCH' = the Europe benchmark fund; both are outside the stock universe)
   eu_universe.csv     ticker, name, index, country, currency
   eu_report.json      members found per index, tickers with/without data, last date
 """
@@ -244,12 +245,24 @@ def download(tickers,start):
         time.sleep(3)
     return (pd.concat(frames) if frames else pd.DataFrame(columns=['date','ticker','adj_close'])),ok
 
+# Europe benchmark: iShares Core MSCI Europe UCITS ETF EUR (Acc), ISIN IE00B4K48X80, quoted in EUR.
+# Full history from 2016 is fetched every run (it is one series); the Xetra listing is the fallback.
+BENCH={'isin':'IE00B4K48X80','name':'iShares Core MSCI Europe UCITS ETF EUR (Acc)','tickers':['IMAE.AS','EUNK.DE']}
+def benchmark(prev):
+    for t in BENCH['tickers']:
+        d,ok=download([t],'2016-01-01')
+        if t in ok and len(d)>250: return d,t
+    if prev is not None and len(prev): return prev[['date','ticker','adj_close']],str(prev.ticker.iloc[-1])+' (previous run; download failed)'
+    return pd.DataFrame(columns=['date','ticker','adj_close']),None
+
 def main():
     full='--full' in sys.argv
     uni,wrep=universe(); uni.to_csv('eu_universe.csv',index=False)
-    old=None
+    old=None; old_bench=None
+    if os.path.exists('eu_prices.parquet'):
+        old_bench=pd.read_parquet('eu_prices.parquet'); old_bench=old_bench[old_bench.currency=='BENCH']
     if not full and os.path.exists('eu_prices.parquet'):
-        old=pd.read_parquet('eu_prices.parquet'); old=old[old.currency!='FX'][['date','ticker','adj_close']]
+        old=pd.read_parquet('eu_prices.parquet'); old=old[~old.currency.isin(['FX','BENCH'])][['date','ticker','adj_close']]
         old=old[old.ticker.isin(set(uni.ticker))]
     if old is not None and len(old):
         known=set(old.ticker); new=[t for t in uni.ticker if t not in known]
@@ -264,10 +277,15 @@ def main():
     # EUR exchange rates (units of currency per 1 EUR); GBp handled downstream as GBP/100
     fx,_=download(['EURUSD=X','EURGBP=X','EURCHF=X','EURSEK=X','EURDKK=X','EURNOK=X','EURPLN=X'],'2016-01-01')
     fx['currency']='FX'
-    pd.concat([px,fx]).to_parquet('eu_prices.parquet',index=False)
+    bench,bsym=benchmark(old_bench)
+    bench['date']=pd.to_datetime(bench.date).dt.date; bench['currency']='BENCH'
+    pd.concat([px,fx,bench]).to_parquet('eu_prices.parquet',index=False)
     rep={'run':dt.datetime.utcnow().isoformat(timespec='minutes')+'Z','universe':int(len(uni)),'with_data':int(px.ticker.nunique()),
          'missing':sorted(set(uni.ticker)-set(px.ticker))[:300],'last_date':str(px.date.max()),'wikipedia_members_found':wrep,
-         'by_country':uni.country.value_counts().to_dict(),'debug_tables':DEBUG}
+         'by_country':uni.country.value_counts().to_dict(),
+         'benchmark':{'name':BENCH['name'],'isin':BENCH['isin'],'ticker':bsym,'currency':'EUR','rows':int(len(bench)),
+                      'first_date':str(bench.date.min()) if len(bench) else None,'last_date':str(bench.date.max()) if len(bench) else None},
+         'debug_tables':DEBUG}
     json.dump(rep,open('eu_report.json','w'),indent=1); print(json.dumps({k:v for k,v in rep.items() if k!='missing'},indent=1))
 
 if __name__=='__main__': main()
